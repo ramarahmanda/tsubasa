@@ -337,7 +337,8 @@ def serialize(
 
     lines.append("## Matched entities")
     for e in matched:
-        status = f" [SUPERSEDED by {e.superseded_by}]" if e.status == "superseded" else ""
+        status = (f" [SUPERSEDED by {e.superseded_by}]" if e.status == "superseded"
+                  else f" [{e.status.upper()}]" if e.status != "active" else "")
         lines.append(f"- {e.id} ({e.type}){status}: {e.description or e.name}")
         if e.summary:
             lines.append(f"  summary: {e.summary}")

@@ -27,7 +27,8 @@ every session and teammate. Private memory hides knowledge on one machine.
       [--relation src:pred:tgt]... [--ref kind:id]... --body "<the why>"`
 4. Check output for reconciliation notes; if `tsubasa questions` has new open
    questions relevant to this, raise them now (once, briefly) — otherwise stay
-   silent.
+   silent. When the user answers "not the same", close it:
+   `tsubasa questions close <index>` (the index `tsubasa questions` prints).
 
 ## A directory of knowledge, not a single fact
 

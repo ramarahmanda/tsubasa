@@ -57,7 +57,7 @@ class DocAdapter(Adapter):
         if not title:
             return None
         summary = _first_paragraph(text)
-        doc_id = f"{kind}-{slugify(title)}"
+        doc_id = self.pin_id(rel, f"{kind}-{slugify(title)}")
         return Event(
             id=f"evt-{kind}-{slugify(title)}-{digest[:8]}",
             type="note", ts=meta.get("date") or now_iso()[:10],

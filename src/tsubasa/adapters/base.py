@@ -12,7 +12,8 @@ File selection is shared (`Adapter.source_files`): the configured glob is
 matched case-insensitively — a real corpus contains `README.MD` and losing
 it silently is worse than a slightly wider match — and a source may carry
 `exclude` globs for individual generated files a directory-level
-classification cannot reach. Exclusions are always printed.
+classification cannot reach. Exclusions are always printed. A pattern with a
+leading `/` matches one source-relative path only, never a basename.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import fnmatch
 from pathlib import Path
 
 from ..config import CaptainConfig, SourceConfig
-from ..models import Event
+from ..models import Event, slugify
 
 DEFAULT_GLOBS = ("**/*.md", "**/*.markdown")
 EXCLUDE_REPORT = 10  # names printed before the tail is summarized
@@ -46,7 +47,10 @@ def excluded_by(rel: str, patterns: list[str]) -> str:
     """The first `exclude` pattern matching `rel` (source-relative), or ""."""
     name = rel.rsplit("/", 1)[-1]
     for pat in patterns:
-        if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat):
+        if pat.startswith("/"):  # anchored: this one path, not every file of that name
+            if fnmatch.fnmatch(rel, pat[1:]):
+                return pat
+        elif fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat):
             return pat
     return ""
 
@@ -67,6 +71,24 @@ class Adapter:
     def collect(self) -> list[Event]:
         """Return new events since the last cursor. Must be idempotent."""
         raise NotImplementedError
+
+    def pin_id(self, rel: str, minted: str) -> str:
+        """The entity id for the document at `rel`, fixed the first time it is seen.
+
+        Identity is the path, not the title or date the id was minted from, so
+        an edited heading updates the entity instead of forking a second one.
+        Two paths minting the same id stay two entities.
+        """
+        ids: dict = self.state.setdefault("ids", {})
+        if rel not in ids:
+            taken, eid, n = set(ids.values()), minted, 1
+            if eid in taken:
+                eid = named = f"{minted}-{slugify(Path(rel).stem)}"
+            while eid in taken:
+                n += 1
+                eid = f"{named}-{n}"
+            ids[rel] = eid
+        return ids[rel]
 
     def source_files(self, base: Path) -> list[Path]:
         """Files this source covers, case-insensitively, minus `exclude`."""

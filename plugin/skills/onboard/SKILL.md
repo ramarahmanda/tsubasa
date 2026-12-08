@@ -13,7 +13,15 @@ the user never touches the CLI.
 If `.tsubasa/captain.toml` exists, this repo has a captain and `init` will
 refuse. Run `tsubasa upgrade` instead: it is idempotent and brings a captain
 built by an older tsubasa up to date (schema stamp, source graph, memory
-tiers), reporting every change. Then stop, and report what changed. Only run
+tiers), reporting every change.
+
+If it prints `pending` steps, nothing in them has been applied: each changes
+captain.toml, the alias map, the log or the question queue. Present them one at
+a time (id, title, the diff lines) and ask yes or no for each. For each yes run
+`tsubasa upgrade --apply <id>`. Use `--apply all` only when the user says to
+apply everything.
+
+Then stop, and report what changed: applied steps, declined steps. Only run
 the steps below when there is no captain here.
 
 ## Steps

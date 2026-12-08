@@ -6,6 +6,7 @@ Parsed with stdlib tomllib; written from a template by `tsubasa init`.
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -20,7 +21,8 @@ CONFIG_FILE = "captain.toml"
 #   1  pre-versioning: no stamp on disk, task files, no source graph
 #   2  task management removed; svc-/corpus- source graph + topology at init
 #   3  delegate_only = true under [captain] (init writes it, upgrade adds it)
-SCHEMA_VERSION = 3
+#   4  doc/incident ids pinned to the file path; questions deduplicated; upgrade steps
+SCHEMA_VERSION = 4
 
 DEFAULT_WEIGHTS = {"recency": 0.4, "impact": 0.3, "domain": 0.2, "access": 0.1}
 DEFAULT_HOT_MAX_CONTEXT = 0.25       # ceiling as fraction of the context window
@@ -215,6 +217,49 @@ def ensure_delegate_only(root: Path) -> bool:
 
 _DELEGATE_ONLY_RE = re.compile(r"(?m)^\s*delegate_only\s*=")
 _CAPTAIN_TABLE_RE = re.compile(r"(?m)^\[captain\]")
+
+_SOURCES_RE = re.compile(r"(?m)^\[\[sources\]\][ \t]*\n")
+_EXCLUDE_RE = re.compile(r"(?m)^exclude[ \t]*=[ \t]*(.*)$")
+
+
+def add_exclude(root: Path, adapter: str, source_path: str, pattern: str) -> None:
+    """Add `pattern` to the `exclude` of one [[sources]] entry, in place.
+
+    Textual for the same reason as stamp_version. Only the matching block is
+    edited; anything this cannot place with certainty is refused, not guessed.
+    """
+    path = root / TSUBASA_DIR / CONFIG_FILE
+    text = path.read_text()
+    starts = [m.end() for m in _SOURCES_RE.finditer(text)]
+    hits = []
+    for at in starts:
+        nxt = _TABLE_RE.search(text, at)  # a block ends where the next table begins
+        end = nxt.start() if nxt else len(text)
+        block = text[at:end]
+        if f'adapter = "{adapter}"\n' in block and f'path = "{source_path}"\n' in block:
+            hits.append((at, end))
+    by_hand = f"add exclude = [{json.dumps(pattern)}] to it by hand"
+    if len(hits) != 1:
+        raise RuntimeError(f"captain.toml has {len(hits)} [[sources]] blocks for "
+                           f"{adapter} {source_path}, expected one: {by_hand}")
+    at, end = hits[0]
+    block = text[at:end]
+    m = _EXCLUDE_RE.search(block)
+    if m is None:
+        anchor = f'path = "{source_path}"\n'
+        cut = block.index(anchor) + len(anchor)
+        block = block[:cut] + f"exclude = [{json.dumps(pattern)}]\n" + block[cut:]
+    else:
+        value = m.group(1).rstrip()
+        if not (value.startswith("[") and value.endswith("]")):
+            raise RuntimeError(f"the exclude of {adapter} {source_path} in captain.toml is "
+                               f"not a one-line array: {by_hand}")
+        inner = value[1:-1].strip().rstrip(",")
+        new = f"[{inner}, {json.dumps(pattern)}]" if inner else f"[{json.dumps(pattern)}]"
+        block = block[:m.start(1)] + new + block[m.end(1):]
+    path.write_text(text[:at] + block + text[end:])
+    load(root)  # an exclude that breaks the config is worse than no exclude
+
 
 
 CONFIG_TEMPLATE = """\

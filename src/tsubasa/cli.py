@@ -2,6 +2,7 @@
 
     tsubasa init <name>          scaffold .tsubasa/, detect sources, ingest
     tsubasa upgrade              bring an existing captain up to this schema
+    tsubasa upgrade --apply ID   apply one pending step the upgrade proposed
     tsubasa source detect        classify knowledge dirs in the workspace
     tsubasa ingest [adapter]     run source adapters -> events -> graph -> tiers
     tsubasa pull [--study]       fetch + fast-forward every git source, re-ingest
@@ -11,6 +12,7 @@
     tsubasa query --timeline     what happened when: state, then the sequence
     tsubasa query --unanchored   does the record constrain this? strong hits or nothing
     tsubasa questions            open reconciliation questions
+    tsubasa questions close N    close an answered question by its listed index
     tsubasa rebuild              replay the event log into a fresh graph
     tsubasa tiers                regenerate hot/warm/cold memory files
     tsubasa doctor               validate graph files, lint for secret-looking values
@@ -23,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -32,6 +35,7 @@ from . import discover
 from . import scaffold
 from . import toon
 from . import topology
+from . import upgrade_steps
 from .adapters.base import get_adapter
 from .config import SCHEMA_VERSION, CaptainConfig, TSUBASA_DIR
 from .graph import assemble, query as query_mod, reconcile
@@ -200,6 +204,10 @@ def cmd_upgrade(args) -> int:
     detected sources are reported and only written with `--add`, the same
     contract `source detect` already has. User data is never deleted: retired
     task files move aside, and their events stay in the log.
+
+    Everything else that is not derived (an exclude in captain.toml, an alias,
+    a retraction in the log, the question queue) is a named step from
+    `upgrade_steps.plan`: listed with its diff, applied only by `--apply`.
     """
     root, cfg, store = _ctx()
     was = cfg.schema_version
@@ -239,14 +247,38 @@ def cmd_upgrade(args) -> int:
         cfg_mod.stamp_version(root)
         changes.append(f"captain.toml: stamped schema_version = {SCHEMA_VERSION} (was {stamp})")
 
+    changes += upgrade_steps.seed_pins(cfg, store)
+    steps = upgrade_steps.plan(root, cfg, store)
+    wanted = args.apply or []
+    unknown = sorted(set(wanted) - {s.id for s in steps} - ({"all"} if wanted == ["all"] else set()))
+    if unknown:
+        raise RuntimeError(f"no pending step {', '.join(unknown)}: pending steps are "
+                           f"{', '.join(s.id for s in steps) or 'none'}")
+    applied = [s for s in steps if wanted == ["all"] or s.id in wanted]
+    for step in applied:
+        changes += step.apply()
+    if applied:
+        cmd_rebuild(args)
+        steps = upgrade_steps.plan(root, cfg_mod.load(root), store)
+
     print()
-    if not changes:
+    if not changes and not steps:
         print("nothing to upgrade: this captain already has everything this version writes")
         return 0
-    print(f"upgraded ({len(changes)} change(s)):")
-    for c in changes:
-        print(f"  - {c}")
-    print("\nnext: `tsubasa pull` for fresh history, `tsubasa study` to distil it")
+    if changes:
+        print(f"upgraded ({len(changes)} change(s)):")
+        for c in changes:
+            print(f"  - {c}")
+    if steps:
+        print(f"pending ({len(steps)} step(s)): each changes captain.toml, the alias map, "
+              "the log or the question queue, and is never applied without `--apply`")
+        for step in steps:
+            print(f"  [{step.id}] {step.title}")
+            for line in step.detail:
+                print(f"      {line}")
+            print(f"      apply: tsubasa upgrade --apply {shlex.quote(step.id)}")
+    if changes:
+        print("\nnext: `tsubasa pull` for fresh history, `tsubasa study` to distil it")
     return 0
 
 
@@ -440,7 +472,7 @@ def _apply_and_regen(root: Path, cfg: CaptainConfig, store: Store, new_events: l
         print(n)
     print(f"graph: {stats['entities']} entities | "
           f"hot: ~{stats['hot_tokens']} tokens (budget {stats['hot_budget']})"
-          + (f" | {n_q} open question(s) — see `tsubasa questions`" if n_q else ""))
+          + (f" | {n_q} new question(s) — see `tsubasa questions`" if n_q else ""))
 
 
 # ------------------------------------------------------------------ event add
@@ -828,6 +860,13 @@ def cmd_questions(args) -> int:
     return 0
 
 
+def cmd_questions_close(args) -> int:
+    _, _, store = _ctx()
+    for text in reconcile.close_questions(store, args.index):
+        print(f"closed: {text}")
+    return 0
+
+
 def cmd_pack(args) -> int:
     _, _, store = _ctx()
     moved = store.pack_legacy_events()
@@ -1166,10 +1205,13 @@ def build_parser() -> argparse.ArgumentParser:
         description="Re-run everything `init` writes beyond captain.toml itself: the "
                     "source graph, the memory tiers, the CLAUDE.md include, the schema "
                     "stamp. Safe to re-run; a captain that needs nothing says so. "
-                    "captain.toml is only edited with --add.")
+                    "captain.toml is only edited with --add or --apply.")
     sp.add_argument("--add", action="store_true",
                     help="also register detected sources missing from captain.toml "
                          "(existing entries are never rewritten)")
+    sp.add_argument("--apply", nargs="+", metavar="STEP",
+                    help="apply pending steps by the id the upgrade printed, or `all`; "
+                         "without it steps are listed and nothing is applied")
     sp.add_argument("--no-detect", action="store_true", help="skip probing for missing sources")
     sp.add_argument("--llm", action="store_true",
                     help="also run the topology pass when emitting the source graph "
@@ -1327,6 +1369,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("questions", help="open reconciliation questions")
     sp.set_defaults(func=cmd_questions)
+    sp = sp.add_subparsers().add_parser("close", help="close answered questions by listed index")
+    sp.add_argument("index", nargs="+", type=int)
+    sp.set_defaults(func=cmd_questions_close)
 
     sp = sub.add_parser("rebuild", help="replay event log into a fresh graph")
     sp.set_defaults(func=cmd_rebuild)
