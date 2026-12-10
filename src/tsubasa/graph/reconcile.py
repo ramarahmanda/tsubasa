@@ -12,12 +12,17 @@ to raise with the user at the next natural moment (never as spam).
 
 from __future__ import annotations
 
+import re
+
 from ..models import Entity, Event, Relation
 from ..storage import Store
 from .. import toon
 from ..atomicio import write_text_atomic
 
 TRUST_RANK = {"low": 0, "normal": 1, "high": 2}
+DOC_TYPES = ("doc", "adr")
+_SURFACED_RE = re.compile(r" \(surfaced by [^)]*\)$")
+_COLLISION_RE = re.compile(r"question: name '(.*)' is claimed by both '([^']*)' and '([^']*)'")
 
 
 def reconcile_event(entities: dict[str, Entity], relations: list[Relation], event: Event) -> list[str]:
@@ -61,14 +66,20 @@ def _entity_trust(entity: Entity, entities: dict[str, Entity]) -> str:
 
 
 def _alias_collisions(entities: dict[str, Entity], event: Event) -> list[str]:
+    """Two live entities sharing a name may be one thing recorded twice.
+
+    A document and the thing it describes share a name by design and are never
+    the same thing, so a name is only contested within one side of that line.
+    A `corpus-` entity is a directory of documents and contests nothing.
+    """
     notes = []
     involved = {d["id"] for d in event.derived_entities if "id" in d}
-    name_owner: dict[str, str] = {}
+    name_owner: dict[tuple[str, bool], str] = {}
     for e in entities.values():
-        if e.status == "superseded":
+        if e.status in ("superseded", "dropped") or e.id.startswith("corpus-"):
             continue
         for n in e.all_names():
-            key = n.lower()
+            key = (n.lower(), e.type in DOC_TYPES)
             owner = name_owner.get(key)
             if owner and owner != e.id and (e.id in involved or owner in involved):
                 notes.append(
@@ -89,16 +100,50 @@ def load_questions(store: Store) -> list[dict]:
     return toon.decode(path.read_text()).get("questions", [])
 
 
+def question_key(text: str) -> str:
+    """What a question asks, without the event that happened to surface it.
+
+    A name collision is one question whichever entity is named first and
+    however the name is cased.
+    """
+    key = _SURFACED_RE.sub("", text)
+    m = _COLLISION_RE.match(key)
+    return key if m is None else "|".join([m.group(1).lower(), *sorted(m.group(2, 3))])
+
+
 def queue_questions(store: Store, notes: list[str], ts: str) -> int:
-    """Persist unresolved reconciliation notes for the Captain to raise."""
+    """Persist unresolved reconciliation notes for the Captain to raise.
+
+    Returns how many were newly queued. A question already on file, open or
+    closed, is never queued again by a later event.
+    """
     open_notes = [n for n in notes if n.startswith(("question:", "disputed:"))]
-    if not open_notes:
-        return 0
     existing = load_questions(store)
-    seen = {q["text"] for q in existing}
+    seen = {question_key(q["text"]) for q in existing}
+    queued = 0
     for n in open_notes:
-        if n not in seen:
+        if question_key(n) not in seen:
             existing.append({"ts": ts, "text": n, "status": "open"})
-            seen.add(n)
-    write_text_atomic(store.base / "questions.toon", toon.encode({"questions": existing}))
-    return len(open_notes)
+            seen.add(question_key(n))
+            queued += 1
+    if queued:
+        save_questions(store, existing)
+    return queued
+
+
+def save_questions(store: Store, questions: list[dict]) -> None:
+    write_text_atomic(store.base / "questions.toon", toon.encode({"questions": questions}))
+
+
+def close_questions(store: Store, indexes: list[int]) -> list[str]:
+    """Close open questions by their index in the `tsubasa questions` listing."""
+    questions = load_questions(store)
+    listed = [q for q in questions if q.get("status") == "open"]
+    bad = [i for i in indexes if not 0 <= i < len(listed)]
+    if bad:
+        valid = f"valid range is 0..{len(listed) - 1}" if listed else "there are no open questions"
+        raise ValueError(f"no open question at index {bad[0]}: {valid}")
+    for i in indexes:
+        listed[i]["status"] = "closed"
+    save_questions(store, questions)
+    return [listed[i]["text"] for i in indexes]

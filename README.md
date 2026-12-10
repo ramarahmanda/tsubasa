@@ -190,6 +190,8 @@ uv tool upgrade tsubasa
 tsubasa upgrade          # --add also registers sources detection found
 ```
 
+Anything that would change what you own (captain.toml, the alias map, the log, the question queue) is listed as a pending step with its diff and applied only by `tsubasa upgrade --apply <id>`, one step at a time, or `--apply all`.
+
 A captain that needs nothing says so. `tsubasa doctor` tells you when it is due.
 
 ### Daily use: a normal Claude session
@@ -310,8 +312,8 @@ Full mechanics: [DESIGN.md](DESIGN.md) §3.2 contract · §3.3 graphify joins ·
 | `vocab [stems]` | the graph's searchable tokens, stem-filtered; what `query` can actually hit |
 | `event add` / `goal …` | the captain's write path |
 | `study` / `resolve` / `profile` | history distillation (headless Claude) |
-| `questions` / `rebuild` / `doctor` | open disputes · replay event log · hygiene lint |
-| `upgrade` | bring a captain built by an older tsubasa up to this schema (idempotent) |
+| `questions` / `rebuild` / `doctor` | open disputes (`questions close N` closes an answered one) · replay event log · hygiene lint |
+| `upgrade` | bring a captain built by an older tsubasa up to this schema (idempotent); `--apply <id>` applies a pending step it proposed |
 
 ## Documentation
 
